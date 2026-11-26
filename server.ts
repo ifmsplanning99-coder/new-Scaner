@@ -1,6 +1,6 @@
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import { createServer as createHttpServer } from 'http';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import 'dotenv/config';
@@ -18,17 +18,8 @@ async function startServer() {
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-  const geminiApiKey = process.env.GEMINI_API_KEY || '';
-  const ai = new GoogleGenAI({
-    apiKey: geminiApiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
   app.get('/api/health', (_req: Request, res: Response) => {
+    const geminiApiKey = process.env.GEMINI_API_KEY || '';
     res.json({
       status: 'ok',
       hasGeminiKey: Boolean(geminiApiKey && geminiApiKey.trim() !== ''),
@@ -39,6 +30,7 @@ async function startServer() {
 
   app.post('/api/scan-mo', async (req: Request, res: Response) => {
     try {
+      const geminiApiKey = process.env.GEMINI_API_KEY || '';
       const { imageBase64, mimeType = 'image/jpeg' } = req.body;
 
       if (!imageBase64) {
@@ -52,6 +44,15 @@ async function startServer() {
           error: 'Gemini API Key is not configured on the server.',
         });
       }
+
+      const ai = new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
 
       const rawInput = String(imageBase64).trim();
       const dataUrlMatch = rawInput.match(/^data:([^;]+);base64,([\s\S]+)$/);
@@ -201,7 +202,7 @@ Strictly follow the requested table structure: MO, Ops Num, Start, Finish, Durat
     res.sendFile(path.join(pwaAssetBaseDir, 'service-worker.js'));
   });
 
-  app.use(['/pwa-192x192.png', '/pwa-512x512.png', '/pwa-maskable-512x512.png', '/apple-touch-icon.png', '/icon.svg', '/favicon.ico'], (_req: Request, res: Response, next) => {
+  app.use(['/pwa-192x192.png', '/pwa-512x512.png', '/pwa-maskable-512x512.png', '/apple-touch-icon.png', '/icon.svg', '/favicon.ico'], (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     next();
   });
@@ -212,6 +213,7 @@ Strictly follow the requested table structure: MO, Ops Num, Start, Finish, Durat
     if (process.env.DISABLE_HMR === undefined) {
       process.env.DISABLE_HMR = 'true';
     }
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,

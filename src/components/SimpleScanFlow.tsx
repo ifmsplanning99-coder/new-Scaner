@@ -16,6 +16,11 @@ import {
   Clock,
   ChevronRight,
   Image as ImageIcon,
+  Maximize2,
+  X,
+  Zap,
+  ZapOff,
+  Focus,
 } from 'lucide-react';
 import { MaintenanceOrder, MaintenanceOperation } from '../types';
 import { calculateDurationHours } from '../utils/duration';
@@ -50,6 +55,10 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
   const [scanSourceMode, setScanSourceMode] = useState<'camera' | 'sample' | 'upload'>('camera');
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [isCameraFullScreen, setIsCameraFullScreen] = useState<boolean>(false);
+  const [torchSupported, setTorchSupported] = useState<boolean>(false);
+  const [torchOn, setTorchOn] = useState<boolean>(false);
+  const [focusPoint, setFocusPoint] = useState<{ x: number; y: number } | null>(null);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -77,11 +86,20 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
       startCamera();
     } else {
       stopCamera();
+      setIsCameraFullScreen(false);
     }
     return () => {
       stopCamera();
     };
   }, [activeMainTab, isLoadingOCR, scanSourceMode]);
+
+  // Re-attach live MediaStream whenever inline vs full-screen <video> mounts
+  useEffect(() => {
+    if (videoRef.current && mediaStreamRef.current) {
+      videoRef.current.srcObject = mediaStreamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [isCameraFullScreen, cameraActive]);
 
   const startCamera = async () => {
     setCameraError(null);
@@ -90,17 +108,39 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
         throw new Error('Kamera browser tidak tersedia.');
       }
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
         audio: false,
       });
       mediaStreamRef.current = stream;
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        try {
+          const capabilities = (videoTrack.getCapabilities?.() || {}) as Record<string, any>;
+          setTorchSupported(Boolean(capabilities.torch));
+          if (Array.isArray(capabilities.focusMode) && capabilities.focusMode.includes('continuous')) {
+            await videoTrack.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as any],
+            });
+          }
+        } catch {
+          // Ignore unsupported camera capability constraints
+        }
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
       }
       setCameraActive(true);
     } catch {
       setCameraError('Akses kamera tidak tersedia di perangkat ini. Gunakan Upload Foto atau Contoh Form AMMAN.');
       setCameraActive(false);
+      setIsCameraFullScreen(false);
     }
   };
 
@@ -110,6 +150,47 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
       mediaStreamRef.current = null;
     }
     setCameraActive(false);
+    setTorchOn(false);
+    setTorchSupported(false);
+  };
+
+  const toggleTorch = async () => {
+    const track = mediaStreamRef.current?.getVideoTracks()[0];
+    if (!track || !torchSupported) return;
+    const nextState = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: nextState } as any] });
+      setTorchOn(nextState);
+    } catch {
+      // Ignore if device rejects torch toggle
+    }
+  };
+
+  const handleTapToFocus = async (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    setFocusPoint({ x, y });
+    setTimeout(() => setFocusPoint(null), 900);
+
+    const track = mediaStreamRef.current?.getVideoTracks()[0];
+    if (track) {
+      try {
+        const capabilities = (track.getCapabilities?.() || {}) as Record<string, any>;
+        if (Array.isArray(capabilities.focusMode)) {
+          const mode = capabilities.focusMode.includes('single-shot')
+            ? 'single-shot'
+            : capabilities.focusMode.includes('continuous')
+            ? 'continuous'
+            : null;
+          if (mode) {
+            await track.applyConstraints({ advanced: [{ focusMode: mode } as any] });
+          }
+        }
+      } catch {
+        // Ignore if manual focus constraint is unsupported
+      }
+    }
   };
 
   const capturePhoto = () => {
@@ -122,6 +203,7 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+    setIsCameraFullScreen(false);
     setCapturedImage(dataUrl);
     processAndRunOCR(dataUrl);
   };
@@ -439,7 +521,12 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
                 <div className="grid grid-cols-3 gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setScanSourceMode('camera')}
+                    onClick={() => {
+                      setScanSourceMode('camera');
+                      if (cameraActive) {
+                        setIsCameraFullScreen(true);
+                      }
+                    }}
                     className={`min-h-[76px] p-2.5 rounded-xl border flex flex-col items-center justify-center gap-1.5 text-center transition-colors ${
                       scanSourceMode === 'camera'
                         ? 'bg-[#E6F4FE] border-[#0194F3] text-[#0194F3]'
@@ -482,8 +569,25 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
                 {scanSourceMode === 'camera' && (
                   <div className="space-y-4">
-                    <div className="relative w-full aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden border border-slate-200 flex items-center justify-center">
-                      <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+                    <div
+                      onClick={() => {
+                        if (cameraActive) setIsCameraFullScreen(true);
+                      }}
+                      className={`relative w-full aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden border border-slate-200 flex items-center justify-center ${
+                        cameraActive ? 'cursor-pointer' : ''
+                      }`}
+                    >
+                      {!isCameraFullScreen && (
+                        <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+                      )}
+
+                      {cameraActive && !isCameraFullScreen && (
+                        <div className="absolute top-2.5 right-2.5 bg-black/65 backdrop-blur-xs text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 pointer-events-none">
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span>Ketuk untuk Layar Penuh</span>
+                        </div>
+                      )}
+
                       {cameraError && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center p-5 bg-slate-900/95 text-center space-y-3">
                           <AlertCircle className="w-10 h-10 text-amber-400" />
@@ -491,14 +595,20 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
                           <div className="flex flex-wrap justify-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setScanSourceMode('upload')}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setScanSourceMode('upload');
+                              }}
                               className="min-h-[44px] px-4 py-2 bg-[#0194F3] text-white text-xs font-bold rounded-xl"
                             >
                               Upload Foto
                             </button>
                             <button
                               type="button"
-                              onClick={() => setScanSourceMode('sample')}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setScanSourceMode('sample');
+                              }}
                               className="min-h-[44px] px-4 py-2 bg-white text-slate-900 text-xs font-bold rounded-xl"
                             >
                               Pakai Contoh Form
@@ -509,14 +619,24 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
                     </div>
 
                     {cameraActive && (
-                      <button
-                        type="button"
-                        onClick={capturePhoto}
-                        className="w-full min-h-[52px] rounded-xl bg-[#FF5E1F] hover:bg-[#E85218] text-white font-bold text-base shadow-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
-                      >
-                        <Camera className="w-5 h-5" />
-                        <span>Ambil Foto & Scan OCR</span>
-                      </button>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setIsCameraFullScreen(true)}
+                          className="w-full min-h-[52px] rounded-xl bg-[#0194F3] hover:bg-[#007CE8] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
+                        >
+                          <Maximize2 className="w-5 h-5" />
+                          <span>Ambil Foto (Layar Penuh)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={capturePhoto}
+                          className="w-full min-h-[52px] rounded-xl bg-[#FF5E1F] hover:bg-[#E85218] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
+                        >
+                          <Camera className="w-5 h-5" />
+                          <span>Foto Langsung</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1098,6 +1218,87 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
           <span>Daftar ({orders.length})</span>
         </button>
       </nav>
+
+      {/* ============================================================
+          FULL-SCREEN CAMERA VIEWFINDER FOR DOCUMENT FOCUS
+         ============================================================ */}
+      {isCameraFullScreen && cameraActive && (
+        <div className="fixed inset-0 z-50 bg-black flex flex-col select-none">
+          {/* Top Overlay Controls */}
+          <div className="absolute top-0 left-0 right-0 z-20 p-4 flex items-center justify-between bg-gradient-to-b from-black/70 to-transparent">
+            <button
+              type="button"
+              onClick={() => setIsCameraFullScreen(false)}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-black/50 hover:bg-black/70 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-xs"
+            >
+              <X className="w-4 h-4" />
+              <span>Tutup</span>
+            </button>
+
+            <span className="text-xs font-semibold text-white/95 bg-black/45 px-3 py-1.5 rounded-full backdrop-blur-xs flex items-center gap-1.5">
+              <Focus className="w-3.5 h-3.5 text-sky-400" />
+              <span>Ketuk layar untuk fokus</span>
+            </span>
+
+            {torchSupported ? (
+              <button
+                type="button"
+                onClick={toggleTorch}
+                className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center backdrop-blur-xs ${
+                  torchOn ? 'bg-amber-400 text-slate-900' : 'bg-black/50 text-white'
+                }`}
+                aria-label="Lampu Flash"
+              >
+                {torchOn ? <Zap className="w-5 h-5" /> : <ZapOff className="w-5 h-5" />}
+              </button>
+            ) : (
+              <div className="w-[44px]" />
+            )}
+          </div>
+
+          {/* Full-Screen Live Video + Tap-to-Focus */}
+          <div
+            onClick={handleTapToFocus}
+            className="relative flex-1 w-full h-full overflow-hidden flex items-center justify-center cursor-crosshair"
+          >
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-cover"
+            />
+
+            {/* Document Alignment Corner Guides */}
+            <div className="pointer-events-none absolute inset-6 sm:inset-12 border border-white/25 rounded-2xl">
+              <div className="absolute -top-0.5 -left-0.5 w-8 h-8 border-t-4 border-l-4 border-[#0194F3] rounded-tl-xl" />
+              <div className="absolute -top-0.5 -right-0.5 w-8 h-8 border-t-4 border-r-4 border-[#0194F3] rounded-tr-xl" />
+              <div className="absolute -bottom-0.5 -left-0.5 w-8 h-8 border-b-4 border-l-4 border-[#0194F3] rounded-bl-xl" />
+              <div className="absolute -bottom-0.5 -right-0.5 w-8 h-8 border-b-4 border-r-4 border-[#0194F3] rounded-br-xl" />
+            </div>
+
+            {/* Tap-to-Focus Reticle */}
+            {focusPoint && (
+              <div
+                style={{ left: focusPoint.x - 32, top: focusPoint.y - 32 }}
+                className="pointer-events-none absolute w-16 h-16 border-2 border-amber-400 rounded-xl shadow-lg animate-ping"
+              />
+            )}
+          </div>
+
+          {/* Bottom Shutter Bar */}
+          <div className="bg-black/85 backdrop-blur-md px-5 py-5 pb-7 flex items-center justify-center gap-4 border-t border-white/10">
+            <button
+              type="button"
+              onClick={capturePhoto}
+              className="w-full max-w-md min-h-[58px] rounded-2xl bg-[#FF5E1F] hover:bg-[#E85218] text-white font-bold text-base shadow-lg flex items-center justify-center gap-2.5 active:scale-[0.98] transition-transform"
+            >
+              <Camera className="w-6 h-6" />
+              <span>Ambil Foto &amp; Scan OCR</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
