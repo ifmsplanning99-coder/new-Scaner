@@ -2,6 +2,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { createServer as createHttpServer } from 'http';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import 'dotenv/config';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -9,7 +10,10 @@ import { GoogleGenAI, Type } from '@google/genai';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const isProduction = process.env.NODE_ENV === 'production';
+const distIndexPath = path.resolve(__dirname, 'dist', 'index.html');
+const isProduction =
+  process.env.NODE_ENV === 'production' ||
+  (process.env.NODE_ENV !== 'development' && fs.existsSync(distIndexPath));
 const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
@@ -182,6 +186,12 @@ Strictly follow the requested table structure: MO, Ops Num, Start, Finish, Durat
       console.error('Error sending email:', err);
       return res.status(500).json({ error: err.message || 'Failed to dispatch email.' });
     }
+  });
+
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
   });
 
   const pwaAssetBaseDir = isProduction

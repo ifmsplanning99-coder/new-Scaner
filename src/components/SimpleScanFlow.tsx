@@ -269,6 +269,11 @@ export const SimpleScanFlow: React.FC<SimpleScanFlowProps> = ({
       try {
         json = rawText ? JSON.parse(rawText) : null;
       } catch {
+        if (res.status === 404) {
+          throw new Error(
+            'Server API (/api/scan-mo) belum aktif di URL ini (HTTP 404). Jika menggunakan Shared App, silakan tekan Share / Deploy ulang di AI Studio terlebih dahulu.'
+          );
+        }
         throw new Error(
           res.status === 413
             ? 'Ukuran foto terlalu besar. Coba gunakan foto dengan resolusi lebih kecil.'
